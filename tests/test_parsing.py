@@ -1,6 +1,7 @@
 from services.parsing import (
     is_probable_youtube_url,
     is_twitter_status_url,
+    is_youtube_music_url,
     parse_user_input,
 )
 
@@ -43,3 +44,8 @@ def test_parse_star_filename():
 def test_detect_youtube_url():
     assert is_probable_youtube_url("https://youtu.be/test")
     assert is_probable_youtube_url("https://www.youtube.com/watch?v=test")
+
+
+def test_detect_youtube_music_url():
+    assert is_youtube_music_url("https://music.youtube.com/watch?v=oYAQ1zwmzCU")
+    assert not is_youtube_music_url("https://www.youtube.com/watch?v=oYAQ1zwmzCU")

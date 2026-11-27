@@ -371,6 +371,34 @@ async def test_download_best_quality_metadata_and_flags(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_download_best_quality_youtube_music_forces_audio(monkeypatch, tmp_path):
+    """A YouTube Music link must send audio, not the music video."""
+    settings = make_cookie_settings(tmp_path, "")
+    info = {
+        "title": "Track",
+        "formats": [{"vcodec": "avc1", "acodec": "mp4a"}],
+    }
+    run_mock = AsyncMock(return_value=("", ""))
+    monkeypatch.setattr("services.ytdlp._run_command", run_mock)
+    media = tmp_path / "work" / "Track [id].mp3"
+    media.parent.mkdir(parents=True)
+    media.write_bytes(b"x")
+    parsed = ParsedInput(source_url="https://music.youtube.com/watch?v=id")
+
+    artifact = await download_best_quality(
+        parsed_input=parsed,
+        settings=settings,
+        work_dir=tmp_path / "work",
+        info=info,
+    )
+
+    assert artifact.send_type == "audio"
+    command = run_mock.await_args.args[0]
+    assert "bestaudio" in command
+    assert "--extract-audio" in command
+
+
+@pytest.mark.asyncio
 async def test_download_selected_format_metadata_and_flags(monkeypatch, tmp_path):
     settings = make_cookie_settings(tmp_path, "")
     info = {"title": "Frag", "duration": 0, "width": 640, "height": 360}

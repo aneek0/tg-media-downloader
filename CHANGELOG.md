@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- YouTube Music links (`music.youtube.com/watch?v=…`) were sent as videos: the
+  auto best-quality path classified by the probe's formats, and a music video
+  has video formats, so the MP3 branch never ran. The host now forces the
+  audio download regardless of the probe.
 - Music requests could report "Download failed" after the audio was already
   delivered: `delivery._deliver` closes the status message, and the music
   finisher in `executor` edited the identical "done" text a second time,

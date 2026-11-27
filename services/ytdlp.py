@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from config import Settings
-from services.parsing import is_probable_youtube_url
+from services.parsing import is_probable_youtube_url, is_youtube_music_url
 from services.proc import run_command
 from services.progress import humanbytes
 from services.sources import is_tiktok_url, send_type_for_extension
@@ -355,7 +355,9 @@ async def download_best_quality(
     command = _command_base(parsed_input, settings)
     output_template = str(work_dir / "%(title)s [%(id)s].%(ext)s")
     command.extend(["--newline", "--progress"])
-    audio_source = _is_audio_source(info)
+    audio_source = _is_audio_source(info) or is_youtube_music_url(
+        parsed_input.source_url
+    )
 
     if audio_source:
         command.extend(

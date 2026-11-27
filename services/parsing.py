@@ -79,6 +79,12 @@ def is_probable_youtube_url(url: str) -> bool:
     )
 
 
+def is_youtube_music_url(url: str) -> bool:
+    """YouTube Music links are audio by definition, whatever the video track."""
+    hostname = (urlparse(url).hostname or "").lower()
+    return hostname == "music.youtube.com"
+
+
 def is_twitter_status_url(url: str) -> bool:
     hostname = (urlparse(url).hostname or "").lower()
     if not (
