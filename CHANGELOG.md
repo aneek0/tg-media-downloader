@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- Twitter/X links failed with `'404 Not Found' for
+  'https://abs.twimg.com/responsive-web/client-web/ondemand.s.Nonea.js'`: gallery-dl
+  ≤1.32.13 read the client-transaction bundle hash from `x.com/home`, which no longer
+  contains it, so it built an `ondemand.s.Nonea.js` URL. gallery-dl 1.32.21 reads the
+  keys from `/i/jf/` instead; the dependency floor is raised.
 - YouTube Music links (`music.youtube.com/watch?v=…`) were sent as videos: the
   auto best-quality path classified by the probe's formats, and a music video
   has video formats, so the MP3 branch never ran. The host now forces the

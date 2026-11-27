@@ -129,7 +129,7 @@ requires-dist = [
     { name = "aiogram", specifier = ">=3.31.0,<4" },
     { name = "aiohttp", specifier = ">=3.14.3,<4" },
     { name = "aiohttp-socks", specifier = ">=0.12.0" },
-    { name = "gallery-dl", specifier = ">=1.32.13" },
+    { name = "gallery-dl", specifier = ">=1.32.21" },
     { name = "hachoir", specifier = ">=3.3.0,<4" },
     { name = "mornye", git = "https://github.com/aneek0/Mornye-Python.git?rev=fix%2Fqobuz-url-id-lengths" },
     { name = "mutagen", specifier = ">=1.47,<2" },
@@ -417,14 +417,14 @@ wheels = [
 
 [[package]]
 name = "gallery-dl"
-version = "1.32.13"
+version = "1.32.21"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c4/62/1a49de3036eaf43c3e897974b3b01a52ba84a05d0c8fc701151050431743/gallery_dl-1.32.13.tar.gz", hash = "sha256:08c9f66b4cba4a21960dc61140626c154502caa89696203a24be5a6969a692bd", size = 752172, upload-time = "2026-09-19T13:47:55.858Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/37/a1/bffb3ccddd5d829ac1e444d0f8be640461e2031cf0f779efbf50c47629dc/gallery_dl-1.32.21.tar.gz", hash = "sha256:4a1f71cc9a95dae9098d63e79049fbdccfec44386ba9ca49c7248eb8b3b821c0", size = 772750, upload-time = "2026-11-21T09:56:30.771Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/49/21/dd6f66a907ca96033766adcd435eb370e2b78c2ce7c47eea0e19101aa685/gallery_dl-1.32.13-py3-none-any.whl", hash = "sha256:37f08b19603398cafbd3902c9abb546420d141ae3cd61215d5540d8c3f6ce624", size = 934059, upload-time = "2026-09-19T13:47:51.851Z" },
+    { url = "https://files.pythonhosted.org/packages/80/e3/889fb3ac6dabd28ff432763e0414ddb7d0d6a3b38df88d6e602e185548c8/gallery_dl-1.32.21-py3-none-any.whl", hash = "sha256:f3f3e62bf3863cae6e1635045748c50fc51d52c111ca64b068d618e9334e8811", size = 957131, upload-time = "2026-11-21T09:56:26.88Z" },
 ]
 
 [[package]]
