@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- The Gallery Pager machinery (page building from the probe, navigation
+  media, the file_id upload fallback, proactive big-video prefetch) moved
+  out of `routers/inline.py` into `services/gallery_pager.py`: the router
+  stays a thin Telegram adapter, pager behaviour is testable through one
+  service interface, and `routers/inline.py` shrinks 1295 → 992 lines.
+  The twitter download-name derivation (`{tweet_id}_{num}.{extension}`)
+  collapsed into one function, `services.gallery.tweet_media_name`,
+  used by every consumer; pager tests moved to `tests/test_gallery_pager.py`.
+
 ### Fixed
 - Twitter/X links failed with `'404 Not Found' for
   'https://abs.twimg.com/responsive-web/client-web/ondemand.s.Nonea.js'`: gallery-dl

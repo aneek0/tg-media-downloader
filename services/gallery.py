@@ -35,6 +35,18 @@ logger = logging.getLogger(__name__)
 GALLERY_FILENAME_FORMAT = "{tweet_id}_{num}.{extension}"
 GENERIC_GALLERY_FILENAME_FORMAT = "{filename}.{extension}"
 
+
+def tweet_media_name(media: dict) -> str | None:
+    """The download name gallery-dl will produce for a twitter media dict
+    (``GALLERY_FILENAME_FORMAT``): the tapped item's identity among the
+    downloaded artifacts. None when the probe lacks the ids."""
+    extension = (media.get("extension") or "").lower()
+    tweet_id = media.get("tweet_id")
+    num = media.get("num")
+    if tweet_id and num and extension:
+        return f"{tweet_id}_{num}.{extension}"
+    return None
+
 MAX_GALLERY_PHOTOS = 50  # local ceiling; twitter itself never exceeds ~4 per status
 
 GALLERY_DOWNLOADS_PER_REQUEST = 3
