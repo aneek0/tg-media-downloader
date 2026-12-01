@@ -8,18 +8,21 @@ import pytest
 from config import Settings
 from services.gallery import (
     _gallery_download_command,
+    _gallery_local_name,
     _gallery_probe_command,
     _parse_gallery_probe,
     download_gallery_media,
     gallery_url_items,
+    match_artifact,
     plain_caption,
     probe_gallery,
     small_thumbnail_url,
+    tweet_media_name,
 )
 from services.sources import gallery_supports_url
 from services.status import StatusSurface
 from utils.logging_config import redact_command, safe_url_label
-from utils.models import ParsedInput
+from utils.models import DownloadArtifact, ParsedInput
 
 
 def make_status() -> StatusSurface:
@@ -602,3 +605,32 @@ def test_gallery_download_command_twitter_filename_format(tmp_path):
     )
     idx = command.index("-f")
     assert command[idx + 1] == "{tweet_id}_{num}.{extension}"
+
+
+def test_twitter_local_name_matches_predicted_download_name():
+    """Pins the producer to the predictor: a canonical twitter media dict
+    must get the same local download name that tweet_media_name predicts,
+    or every name-based tap match swaps the wrong media silently."""
+    media = {"tweet_id": "123", "num": 2, "extension": "jpg"}
+    name, _ = _gallery_local_name(media, index=0, is_twitter=True)
+    assert name == tweet_media_name(media)
+
+
+def _artifact(name: str, tmp_path) -> DownloadArtifact:
+    path = tmp_path / name
+    path.write_bytes(b"\xff\xd8\xff\xe0" + b"j" * 10)
+    return DownloadArtifact(path=path, file_name=name, send_type="photo", caption=None)
+
+
+def test_match_artifact_by_predicted_name(tmp_path):
+    artifacts = [_artifact("123_1.jpg", tmp_path), _artifact("123_2.jpg", tmp_path)]
+    assert match_artifact(artifacts, "123_2.jpg") is artifacts[1]
+
+
+def test_match_artifact_unknown_name_never_guesses(tmp_path):
+    """A predicted name absent from the download returns None; callers keep
+    their own positional fallback (tap vs pager policies disagree there)."""
+    artifacts = [_artifact("123_1.jpg", tmp_path)]
+    assert match_artifact(artifacts, "999_1.jpg") is None
+    assert match_artifact(artifacts, None) is None
+    assert match_artifact([], "123_1.jpg") is None

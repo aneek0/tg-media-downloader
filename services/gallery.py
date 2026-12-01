@@ -47,6 +47,27 @@ def tweet_media_name(media: dict) -> str | None:
         return f"{tweet_id}_{num}.{extension}"
     return None
 
+
+def match_artifact(
+    artifacts: list[DownloadArtifact],
+    expected_name: str | None,
+) -> DownloadArtifact | None:
+    """The downloaded artifact a predicted name (``tweet_media_name`` /
+    ``preferred_name``) addresses, or None: an unknown or unmatched name
+    never guesses by position — that swaps the wrong media. Callers keep
+    their own positional fallback (the two surfaces disagree on it)."""
+    if not expected_name:
+        return None
+    for artifact in artifacts:
+        if artifact.file_name == expected_name:
+            return artifact
+    logger.info(
+        "Tapped media not found in download | expected=%s files=%s",
+        expected_name,
+        [artifact.file_name for artifact in artifacts],
+    )
+    return None
+
 MAX_GALLERY_PHOTOS = 50  # local ceiling; twitter itself never exceeds ~4 per status
 
 GALLERY_DOWNLOADS_PER_REQUEST = 3

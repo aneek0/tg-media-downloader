@@ -31,7 +31,12 @@ from aiogram.types import (
 from config import Settings
 from services.delivery import DirectDelivery
 from services.direct_downloads import download_http_file
-from services.gallery import download_gallery_media, small_thumbnail_url, tweet_media_name
+from services.gallery import (
+    download_gallery_media,
+    match_artifact,
+    small_thumbnail_url,
+    tweet_media_name,
+)
 from services.parsing import is_twitter_status_url
 from services.session import Session
 from services.sources import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
@@ -200,11 +205,9 @@ def artifact_for_page(
     mixed albums), falling back to the probe-order position."""
     media = payload.page_media_dict(index)
     if media:
-        expected = tweet_media_name(media)
-        if expected:
-            for artifact in artifacts:
-                if artifact.file_name == expected:
-                    return artifact
+        artifact = match_artifact(artifacts, tweet_media_name(media))
+        if artifact is not None:
+            return artifact
     media_index = (
         payload.page_media_index[index]
         if index < len(payload.page_media_index)

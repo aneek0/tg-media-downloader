@@ -15,6 +15,7 @@ from services.delivery import (
     media_facts,
     media_item,
 )
+from services.gallery import match_artifact
 from services.mornye import audio_cache_key
 from services.pipeline import DownloadChoice, download_artifacts
 from services.progress import humanbytes
@@ -160,21 +161,11 @@ def _selected_artifact(
 ) -> int | None:
     """Index of the artifact the user tapped, or None: by exact file name
     when the probe knew it, otherwise by probe-order index."""
-    preferred_name = payload.preferred_name
-    if preferred_name:
-        for index, artifact in enumerate(artifacts):
-            if artifact.file_name == preferred_name:
-                return index
-        logger.info(
-            "Tapped media not found in download | expected=%s files=%s",
-            preferred_name,
-            [artifact.file_name for artifact in artifacts],
-        )
-        return None
-    preferred = payload.preferred_index or 0
-    if 0 < preferred < len(artifacts):
-        return preferred
-    return None
+    if payload.preferred_name:
+        artifact = match_artifact(artifacts, payload.preferred_name)
+        return artifacts.index(artifact) if artifact is not None else None
+    position = payload.preferred_index or 0
+    return position if 0 < position < len(artifacts) else None
 
 
 async def run_inline_download(
