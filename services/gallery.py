@@ -14,6 +14,7 @@ import aiohttp
 
 from config import Settings
 from services import pixiv
+from services.delivery import INLINE_VIDEO_MAX_BYTES
 from services.direct_downloads import download_http_file
 from services.parsing import is_twitter_status_url
 from services.proc import run_command
@@ -312,7 +313,7 @@ def gallery_url_items(
         if (
             ext in VIDEO_EXTENSIONS
             and isinstance(size, int)
-            and size > 16 * 1024 * 1024
+            and size > INLINE_VIDEO_MAX_BYTES
         ):
             # Telegram's URL fetcher caps near 20MB; a bigger video would
             # fail at send time and fall back to a full local download.

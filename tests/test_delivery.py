@@ -19,12 +19,12 @@ from services.delivery import (
     ChatDelivery,
     DirectDelivery,
     media_item,
-    rich_blocks,
     send_url_media,
 )
 from services.status import StatusSurface
 from tests.conftest import make_message
 from utils.models import DownloadArtifact
+from utils.text import rich_blocks
 
 
 def write_media(path: Path, kind: str) -> Path:

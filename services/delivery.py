@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import html
-import itertools
 import logging
-import re
 import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import nullcontext
@@ -19,7 +16,6 @@ from aiogram.types import (
     FSInputFile,
     InlineQueryResultCachedAudio,
     InlineQueryResultCachedDocument,
-    InlineQueryResultCachedMpeg4Gif,
     InlineQueryResultCachedPhoto,
     InlineQueryResultCachedVideo,
     InputMediaAudio,
@@ -44,85 +40,7 @@ from utils.models import CachedMedia, DownloadArtifact
 logger = logging.getLogger(__name__)
 
 _ALBUM_CHUNK = 10
-RICH_TEXT_LIMIT = 32768  # Bot API rich message ceiling, UTF-8 characters
-
-
-_NUMBERED_LINE = re.compile(r"^(\d{1,3})\.\s+(.*)$")
-_BULLET_LINE = re.compile(r"^[-•*]\s+(.*)$")
-
-
-def _is_heading(line: str) -> bool:
-    """Short all-caps line: 'START HERE', 'GITHUB REPOS:'. Rich messages need
-    real block tags, so section markers become <h3> instead of plain lines."""
-    plain = html.unescape(line)
-    letters = [char for char in plain if char.isalpha()]
-    return (
-        len(letters) >= 3
-        and len(plain) <= 80
-        and all(char.isupper() for char in letters)
-    )
-
-
-def _list_item(line: str) -> tuple[bool, int, str] | None:
-    """(is_ordered, first_number, text) for a list line, else None."""
-    numbered = _NUMBERED_LINE.match(line)
-    if numbered:
-        return True, int(numbered.group(1)), numbered.group(2)
-    bullet = _BULLET_LINE.match(line)
-    if bullet:
-        return False, 1, bullet.group(1)
-    return None
-
-
-def _line_kind(line: str) -> str:
-    """Block kind of one stripped caption line: blank, heading, text, ol, ul."""
-    if not line:
-        return "blank"
-    if _is_heading(line):
-        return "heading"
-    entry = _list_item(line)
-    if entry is None:
-        return "text"
-    return "ol" if entry[0] else "ul"
-
-
-def _render_group(kind: str, lines: list[str]) -> str:
-    """One rich block for a run of consecutive lines of the same kind."""
-    if kind == "heading":
-        return "".join(f"<h3>{line}</h3>" for line in lines)
-    if kind in {"ol", "ul"}:
-        items = [entry for entry in (_list_item(line) for line in lines) if entry]
-        bodies = "".join(f"<li>{body}</li>" for _, _, body in items)
-        start = items[0][1] if kind == "ol" and items else 1
-        opener = f'<ol start="{start}">' if start != 1 else f"<{kind}>"
-        return f"{opener}{bodies}</{kind}>"
-    if kind == "blank":
-        return ""
-    return "<p>" + "<br>".join(lines) + "</p>"
-
-
-def rich_blocks(caption: str) -> str:
-    """Turn a plain, HTML-escaped caption into rich message blocks.
-
-    Rich HTML drops bare newlines (everything collapses into one paragraph), so
-    paragraphs, ordered/bulleted lists and all-caps section headings must be
-    emitted as tags to survive."""
-    stripped = [line.strip() for line in caption.split("\n")]
-    return "".join(
-        _render_group(kind, list(group))
-        for kind, group in itertools.groupby(stripped, key=_line_kind)
-    )
-
-
-def rich_post_html(photo_urls: Sequence[str], caption: str) -> str:
-    """One Bot API rich message holding the post text and its photos, so long
-    posts keep their full text (32 768 characters) instead of a 1024-character
-    caption plus a detached follow-up message."""
-    media = "".join(
-        f'<img src="{html.escape(url, quote=True)}"/>' for url in photo_urls
-    )
-    container = f"<tg-collage>{media}</tg-collage>" if len(photo_urls) > 1 else media
-    return container + rich_blocks(caption[:RICH_TEXT_LIMIT])
+INLINE_VIDEO_MAX_BYTES = 16 * 1024 * 1024  # Telegram's URL-fetcher limit (~20 MB, keep margin)
 
 
 def _url_media_item(
@@ -221,7 +139,7 @@ async def _send_url_single(
             await bot.send_rich_message(
                 chat_id=chat_id,
                 rich_message=InputRichMessage(
-                    html=rich_post_html([item["url"]], item["caption"])
+                    html=text.rich_post_html([item["url"]], item["caption"])
                 ),
             )
         except TelegramAPIError:
@@ -714,7 +632,7 @@ def cached_media_from(
     )
 
 
-async def send_cached(  # noqa: C901
+async def send_cached(
     bot: Bot, chat_id: int, entries: list[CachedMedia]
 ) -> list[Message]:
     """Resend cached file_ids to a chat; raises TelegramAPIError to the
@@ -773,12 +691,6 @@ async def send_cached(  # noqa: C901
                     title=entry.file_name or f"Audio {index + 1}",
                 )
             )
-        elif entry.send_type == "animation":
-            sent_messages.append(
-                await bot.send_animation(
-                    chat_id, animation=entry.file_id, caption=caption
-                )
-            )
         elif entry.send_type == "video_note":
             sent_messages.append(
                 await bot.send_video_note(chat_id, video_note=entry.file_id)
@@ -826,14 +738,6 @@ def inline_cached_results(entries: list[CachedMedia]) -> list:
                     # The local Bot API server rejects a title-less audio
                     # result with AUDIO_TITLE_EMPTY.
                     title=entry.file_name or f"Audio {index + 1}",
-                    caption=caption if index == 0 else None,
-                )
-            )
-        elif entry.send_type == "animation":
-            results.append(
-                InlineQueryResultCachedMpeg4Gif(
-                    id=result_id,
-                    mpeg4_file_id=entry.file_id,
                     caption=caption if index == 0 else None,
                 )
             )

@@ -29,7 +29,7 @@ from aiogram.types import (
 )
 
 from config import Settings
-from services.delivery import DirectDelivery
+from services.delivery import INLINE_VIDEO_MAX_BYTES, DirectDelivery
 from services.direct_downloads import download_http_file
 from services.gallery import (
     download_gallery_media,
@@ -52,7 +52,6 @@ from utils.models import (
 
 logger = logging.getLogger(__name__)
 
-_INLINE_VIDEO_MAX_BYTES = INLINE_VIDEO_MAX_BYTES = 16 * 1024 * 1024  # Telegram's URL-fetcher limit (~20MB, keep margin)
 
 
 async def content_length(url: str, proxy: str | None = None) -> int | None:
@@ -105,7 +104,7 @@ async def pager_pages(
             # None = the HEAD probe itself failed (blocked/unreachable);
             # still make it a video page - Telegram Fetch decides at edit
             # time, and the poster fallback covers a failed edit.
-            if size is None or size <= _INLINE_VIDEO_MAX_BYTES:
+            if size is None or size <= INLINE_VIDEO_MAX_BYTES:
                 pages.append(f"video:{url}")
             else:
                 poster = await video_poster_url(parsed, session.settings)

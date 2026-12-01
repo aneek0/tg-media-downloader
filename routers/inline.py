@@ -25,7 +25,7 @@ from aiogram.types import (
 
 from config import Settings
 from services import gallery_pager, pixiv, pixiv_flow
-from services.delivery import inline_cached_results, rich_post_html
+from services.delivery import INLINE_VIDEO_MAX_BYTES, inline_cached_results
 from services.gallery import (
     GalleryProbe,
     _gallery_friendly_error,
@@ -216,7 +216,7 @@ async def _inline_video_results(
         if not url:
             continue
         size = await gallery_pager.content_length(url, session.settings.http_proxy or None)
-        if size is None or size <= gallery_pager.INLINE_VIDEO_MAX_BYTES:
+        if size is None or size <= INLINE_VIDEO_MAX_BYTES:
             extension = (media.get("extension") or "mp4").lower()
             mime_type = "video/mp4" if extension != "webm" else "video/webm"
             results.append(
@@ -280,7 +280,7 @@ def _rich_results(
             description=full_caption[:120],
             input_message_content=InputRichMessageContent(
                 rich_message=InputRichMessage(
-                    html=rich_post_html(photo_urls, text.esc(full_caption))
+                    html=text.rich_post_html(photo_urls, text.esc(full_caption))
                 )
             ),
         )

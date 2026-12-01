@@ -37,6 +37,13 @@ How Telegram should accept the file: photo, video, audio, video_note, document,
 or animation. It determines which method the bot uses to send the result.
 _Avoid_: file type, format, mime
 
+**Media Group**:
+A single Telegram album of up to 10 items. Audio travels only with audio;
+video_note and document always travel alone; photo and video mix freely
+with each other. One rule for every delivery surface.
+_Avoid_: batch, chunk, album chunking
+
+
 **Artifact**:
 The downloaded file on disk plus the Send Type, caption, and metadata Telegram
 needs. An intermediate result that has not yet been sent to the user.
