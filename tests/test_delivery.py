@@ -590,7 +590,8 @@ async def test_send_url_media_photo_album_plus_audio():
 
 def test_chunks_audio_travels_alone(tmp_path):
     """Regression: audio must never join a photo album (Bot API rejects
-    mixed audio+photo media groups), mirroring documents and video notes."""
+    mixed audio+photo media groups), but consecutive audio batches into
+    audio-only media groups instead of traveling one message each."""
     from services.delivery import _chunks
 
     artifacts = [
@@ -600,6 +601,20 @@ def test_chunks_audio_travels_alone(tmp_path):
     ]
     groups = [sorted(a.path.name for a in chunk) for chunk in _chunks(artifacts)]
     assert groups == [["1.jpg"], ["2.mp3"], ["3.jpg"]]
+
+
+def test_chunks_audio_batches_together(tmp_path):
+    """Albums ship as audio-only media groups of up to 10, not one
+    send_audio per track."""
+    from services.delivery import _chunks
+
+    artifacts = [
+        make_artifact(write_media(tmp_path / f"{i}.mp3", "mp3"), "audio")
+        for i in range(12)
+    ]
+    groups = list(_chunks(artifacts))
+    assert [len(chunk) for chunk in groups] == [10, 2]
+    assert all(a.send_type == "audio" for chunk in groups for a in chunk)
 
 
 @pytest.mark.asyncio

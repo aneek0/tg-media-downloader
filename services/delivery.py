@@ -570,10 +570,11 @@ async def _send_group(
 
 
 def _chunks(artifacts: Sequence[DownloadArtifact]) -> Iterator[list[DownloadArtifact]]:
-    """Group consecutive artifacts into albums of at most 10; video notes,
-    documents and audio always travel alone because Telegram media groups
-    reject mixing them with photos/videos. ``send_kind`` records the >10 MB
-    photo downgrade, so a large photo is split out before the album is built."""
+    """Group consecutive artifacts into albums of at most 10. Photos/videos
+    mix with each other, audio only with audio, and video notes and documents
+    always travel alone: Telegram media groups reject cross-type mixing.
+    ``send_kind`` records the >10 MB photo downgrade, so a large photo is
+    split out before the album is built."""
     batch: list[DownloadArtifact] = []
 
     def flush() -> Iterator[list[DownloadArtifact]]:
@@ -582,10 +583,14 @@ def _chunks(artifacts: Sequence[DownloadArtifact]) -> Iterator[list[DownloadArti
             batch.clear()
 
     for artifact in artifacts:
-        if send_kind(artifact) in {"video_note", "document", "audio"}:
+        if send_kind(artifact) in {"video_note", "document"}:
             yield from flush()
             yield [artifact]
             continue
+        if batch and (send_kind(batch[0]) == "audio") != (
+            send_kind(artifact) == "audio"
+        ):
+            yield from flush()
         batch.append(artifact)
         if len(batch) == _ALBUM_CHUNK:
             yield from flush()
