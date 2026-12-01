@@ -10,6 +10,7 @@ import pytest
 from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.types import (
     FSInputFile,
+    InputMediaAudio,
     InputMediaDocument,
     InputMediaPhoto,
     InputMediaVideo,
@@ -19,11 +20,12 @@ from services.delivery import (
     ChatDelivery,
     DirectDelivery,
     media_item,
+    send_cached,
     send_url_media,
 )
 from services.status import StatusSurface
 from tests.conftest import make_message
-from utils.models import DownloadArtifact
+from utils.models import CachedMedia, DownloadArtifact
 from utils.text import rich_blocks
 
 
@@ -615,6 +617,66 @@ def test_chunks_audio_batches_together(tmp_path):
     groups = list(_chunks(artifacts))
     assert [len(chunk) for chunk in groups] == [10, 2]
     assert all(a.send_type == "audio" for chunk in groups for a in chunk)
+
+
+@pytest.mark.asyncio
+async def test_send_url_media_audio_batches_together():
+    """Regression (audio batching on the Telegram Fetch path): consecutive
+    audio URL items travel one audio-only media group, not one send_audio
+    each — the same Media Group rule as the Direct Upload path."""
+    bot = SimpleNamespace(
+        send_media_group=AsyncMock(
+            return_value=[
+                SimpleNamespace(audio=SimpleNamespace(file_id=f"A{i}"))
+                for i in range(4)
+            ]
+        ),
+        send_audio=AsyncMock(),
+    )
+    result = await send_url_media(
+        bot=bot,
+        chat_id=5,
+        items=[
+            {
+                "url": f"https://c/t{i}.mp3",
+                "filename": f"t{i}.mp3",
+                "send_type": "audio",
+                "caption": "cap" if i == 0 else None,
+            }
+            for i in range(4)
+        ],
+    )
+    assert bot.send_media_group.await_count == 1
+    media = bot.send_media_group.await_args.kwargs["media"]
+    assert len(media) == 4
+    assert all(isinstance(item, InputMediaAudio) for item in media)
+    assert media[0].caption == "cap"
+    bot.send_audio.assert_not_called()
+    assert [entry.file_id for entry in result] == [f"A{i}" for i in range(4)]
+
+
+@pytest.mark.asyncio
+async def test_send_cached_audio_batches_together():
+    """Regression (audio batching on the cached-resend path): consecutive
+    cached audio entries travel one audio-only media group of file_ids,
+    not one send_audio each."""
+    bot = SimpleNamespace(
+        send_media_group=AsyncMock(
+            return_value=[SimpleNamespace() for _ in range(3)]
+        ),
+        send_audio=AsyncMock(),
+        send_message=AsyncMock(),
+    )
+    entries = [
+        CachedMedia(file_id=f"A{i}", send_type="audio", file_name=f"t{i}.mp3")
+        for i in range(3)
+    ]
+    await send_cached(bot, 5, entries)
+    assert bot.send_media_group.await_count == 1
+    media = bot.send_media_group.await_args.kwargs["media"]
+    assert len(media) == 3
+    assert all(isinstance(item, InputMediaAudio) for item in media)
+    bot.send_audio.assert_not_called()
 
 
 @pytest.mark.asyncio

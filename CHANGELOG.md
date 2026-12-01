@@ -15,6 +15,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   The twitter download-name derivation (`{tweet_id}_{num}.{extension}`)
   collapsed into one function, `services.gallery.tweet_media_name`,
   used by every consumer; pager tests moved to `tests/test_gallery_pager.py`.
+- Delivery unified behind one Media Group rule and one Send Type table:
+  `_group_for_sending` groups items for every surface (Direct Upload,
+  Telegram Fetch, cached resends) — albums of up to 10, audio travels only
+  with audio, video_note/document always alone — and `_SEND_SPECS` maps
+  each Send Type to its InputMedia class, grouping category and cached
+  inline result, so a new Send Type is one row instead of five if/elif
+  chains. Behaviour change: audio batches into audio-only media groups on
+  the Telegram Fetch and cached-resend paths, matching the Direct Upload
+  path. The rich-message renderer moved to `utils/text.py`; Telegram's
+  URL-fetcher limit lives as `INLINE_VIDEO_MAX_BYTES` in
+  `services/delivery.py`; dead `animation` send branches removed (nothing
+  produces that Send Type; ugoira ships as video). `GLOSSARY.md` documents
+  Media Group.
 
 ### Fixed
 - Twitter/X links failed with `'404 Not Found' for

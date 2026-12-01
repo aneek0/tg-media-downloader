@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
@@ -43,21 +43,79 @@ _ALBUM_CHUNK = 10
 INLINE_VIDEO_MAX_BYTES = 16 * 1024 * 1024  # Telegram's URL-fetcher limit (~20 MB, keep margin)
 
 
+@dataclass(frozen=True)
+class _SendSpec:
+    """One Send Type's capabilities: Media Group membership, the InputMedia
+    class and the cached inline result it maps to. Surface specifics
+    (metadata, chat actions, rich messages) stay in the paths; a new Send
+    Type is one row here plus the metadata it needs."""
+
+    group: str                 # "mix" (photo/video), "audio", or "solo"
+    media_class: Any | None    # InputMedia class; None = cannot group
+    stream: bool = False       # takes supports_streaming
+    captioned: bool = True     # single send takes a caption (video_note not)
+    inline: str | None = None  # cached inline result kind; None = none
+    label: str = "File"        # fallback title for titled inline results
+
+
+_SEND_SPECS: dict[str, _SendSpec] = {
+    "photo": _SendSpec("mix", InputMediaPhoto, inline="photo", label="Photo"),
+    "video": _SendSpec(
+        "mix", InputMediaVideo, stream=True, inline="video", label="Video"
+    ),
+    "audio": _SendSpec("audio", InputMediaAudio, inline="audio", label="Audio"),
+    "video_note": _SendSpec("solo", None, captioned=False),
+    "document": _SendSpec("solo", InputMediaDocument, inline="document"),
+}
+
+
+def _group_for_sending(
+    items: Sequence[Any], send_type_of: Callable[[Any], str]
+) -> Iterator[list[Any]]:
+    """Group consecutive items into Media Groups (GLOSSARY): at most 10 per
+    group, audio travels only with audio, video_note and document always
+    travel alone. ``send_type_of`` reads each item's Send Type, so the
+    artifact, URL-item and cached-file_id surfaces share one rule."""
+    batch: list[Any] = []
+
+    def flush() -> Iterator[list[Any]]:
+        if batch:
+            yield batch[:]
+            batch.clear()
+
+    for item in items:
+        spec = _SEND_SPECS[send_type_of(item)]
+        if spec.media_class is None or spec.group == "solo":
+            yield from flush()
+            yield [item]
+            continue
+        if batch and spec.group != _SEND_SPECS[send_type_of(batch[0])].group:
+            yield from flush()
+        batch.append(item)
+        if len(batch) == _ALBUM_CHUNK:
+            yield from flush()
+    yield from flush()
+
+
+def _input_media_for(
+    spec: _SendSpec, media: Any, caption: str | None
+) -> Any:
+    """One InputMedia entry built from the spec (URL items and cached
+    file_id groups share it; artifact groups need facts, see media_item).
+    Only groupable Send Types reach this helper — the grouper never emits
+    a group for a spec without a media_class."""
+    media_class = spec.media_class
+    assert media_class is not None
+    kwargs: dict[str, Any] = {"media": media, "caption": caption}
+    if spec.stream:
+        kwargs["supports_streaming"] = True
+    return media_class(**kwargs)
+
 def _url_media_item(
     item: dict, caption: str | None
 ) -> InputMediaPhoto | InputMediaVideo | InputMediaAudio | InputMediaDocument:
     """InputMedia wrapper for a raw URL (Telegram fetches it itself)."""
-    media_class = {
-        "photo": InputMediaPhoto,
-        "video": InputMediaVideo,
-        "audio": InputMediaAudio,
-        "document": InputMediaDocument,
-    }[item["send_type"]]
-    if item["send_type"] == "video":
-        return InputMediaVideo(
-            media=item["url"], caption=caption, supports_streaming=True
-        )
-    return media_class(media=item["url"], caption=caption)
+    return _input_media_for(_SEND_SPECS[item["send_type"]], item["url"], caption)
 
 
 async def _retry_media_group(send_group: Any, items: list) -> list:
@@ -91,17 +149,12 @@ async def send_url_media(
         return await _send_url_single(bot=bot, chat_id=chat_id, item=items[0])
 
     sent_media: list[CachedMedia] = []
-    # Telegram media groups reject mixing audio/documents with photos and
-    # videos, so those kinds travel as their own single sends after the
-    # rest keeps its album.
-    album = [
-        item for item in items if item["send_type"] in {"photo", "video"}
-    ]
-    singles = [
-        item for item in items if item["send_type"] not in {"photo", "video"}
-    ]
-    for start in range(0, len(album), _ALBUM_CHUNK):
-        chunk = album[start : start + _ALBUM_CHUNK]
+    for chunk in _group_for_sending(items, lambda item: item["send_type"]):
+        if len(chunk) == 1:
+            sent_media.extend(
+                await _send_url_single(bot=bot, chat_id=chat_id, item=chunk[0])
+            )
+            continue
         caption, overflow = text.split_caption(chunk[0].get("caption"))
         sent_group = await _retry_media_group(
             lambda media: bot.send_media_group(chat_id=chat_id, media=media),
@@ -120,10 +173,6 @@ async def send_url_media(
             if entry is not None:
                 sent_media.append(entry)
         await _send_overflow(bot, chat_id, None, overflow)
-    for item in singles:
-        sent_media.extend(
-            await _send_url_single(bot=bot, chat_id=chat_id, item=item)
-        )
     return sent_media
 
 
@@ -157,18 +206,7 @@ async def _send_url_single(
                 len(item["caption"]),
             )
             return []
-    if send_type == "photo":
-        sent = await bot.send_photo(
-            chat_id=chat_id, photo=item["url"], caption=caption
-        )
-    elif send_type == "video":
-        sent = await bot.send_video(
-            chat_id=chat_id,
-            video=item["url"],
-            caption=caption,
-            supports_streaming=True,
-        )
-    elif send_type == "audio":
+    if send_type == "audio":
         sent = await bot.send_audio(
             chat_id=chat_id,
             audio=item["url"],
@@ -178,11 +216,10 @@ async def _send_url_single(
             performer=item.get("audio_performer"),
         )
     else:
-        sent = await bot.send_document(
-            chat_id=chat_id,
-            document=item["url"],
-            caption=caption,
-        )
+        kwargs: dict[str, Any] = {"caption": caption, send_type: item["url"]}
+        if _SEND_SPECS[send_type].stream:
+            kwargs["supports_streaming"] = True
+        sent = await getattr(bot, f"send_{send_type}")(chat_id=chat_id, **kwargs)
     entry = cached_media_from(
         sent,
         send_type=send_type,
@@ -487,32 +524,12 @@ async def _send_group(
     return cached
 
 
+
 def _chunks(artifacts: Sequence[DownloadArtifact]) -> Iterator[list[DownloadArtifact]]:
-    """Group consecutive artifacts into albums of at most 10. Photos/videos
-    mix with each other, audio only with audio, and video notes and documents
-    always travel alone: Telegram media groups reject cross-type mixing.
-    ``send_kind`` records the >10 MB photo downgrade, so a large photo is
-    split out before the album is built."""
-    batch: list[DownloadArtifact] = []
+    """Group downloaded artifacts into Media Groups; send_kind reads each
+    artifact's Send Type, recording the >10 MB photo downgrade first."""
+    return _group_for_sending(artifacts, send_kind)
 
-    def flush() -> Iterator[list[DownloadArtifact]]:
-        if batch:
-            yield batch[:]
-            batch.clear()
-
-    for artifact in artifacts:
-        if send_kind(artifact) in {"video_note", "document"}:
-            yield from flush()
-            yield [artifact]
-            continue
-        if batch and (send_kind(batch[0]) == "audio") != (
-            send_kind(artifact) == "audio"
-        ):
-            yield from flush()
-        batch.append(artifact)
-        if len(batch) == _ALBUM_CHUNK:
-            yield from flush()
-    yield from flush()
 
 async def _deliver(
     *,
@@ -638,72 +655,44 @@ async def send_cached(
     """Resend cached file_ids to a chat; raises TelegramAPIError to the
     caller (used as the invalid-file_id fallback trigger)."""
     sent_messages: list[Message] = []
-    if (
-        len(entries) > 1
-        and all(entry.send_type in {"photo", "video"} for entry in entries)
-    ):
-        for start in range(0, len(entries), _ALBUM_CHUNK):
-            chunk = entries[start : start + _ALBUM_CHUNK]
-            caption, overflow = text.split_caption(chunk[0].caption)
+    for chunk in _group_for_sending(entries, lambda entry: entry.send_type):
+        caption, overflow = text.split_caption(chunk[0].caption)
+        if len(chunk) == 1:
+            entry = chunk[0]
+            spec = _SEND_SPECS[entry.send_type]
+            kwargs: dict[str, Any] = {entry.send_type: entry.file_id}
+            if spec.captioned:
+                kwargs["caption"] = caption
+            if entry.send_type == "audio":
+                # An empty title is rejected (AUDIO_TITLE_EMPTY); the cached
+                # numeric names predate the music-title fix.
+                kwargs["title"] = entry.file_name or "Audio 1"
+            elif spec.stream:
+                kwargs["supports_streaming"] = True
+            sent_messages.append(
+                await getattr(bot, f"send_{entry.send_type}")(chat_id, **kwargs)
+            )
+        else:
             items: list[MediaUnion] = [
-                (
-                    InputMediaPhoto(
-                        media=entry.file_id,
-                        caption=caption if index == 0 else None,
-                    )
-                    if entry.send_type == "photo"
-                    else InputMediaVideo(
-                        media=entry.file_id,
-                        supports_streaming=True,
-                        caption=caption if index == 0 else None,
-                    )
+                _input_media_for(
+                    _SEND_SPECS[entry.send_type],
+                    entry.file_id,
+                    caption if index == 0 else None,
                 )
                 for index, entry in enumerate(chunk)
             ]
             sent_messages.extend(await bot.send_media_group(chat_id, media=items))
-            for part in overflow:
-                sent_messages.append(await bot.send_message(chat_id, part))
-        return sent_messages
-
-    for index, entry in enumerate(entries):
-        caption, overflow = text.split_caption(entry.caption)
-        if entry.send_type == "photo":
-            sent_messages.append(
-                await bot.send_photo(chat_id, photo=entry.file_id, caption=caption)
-            )
-        elif entry.send_type == "video":
-            sent_messages.append(
-                await bot.send_video(
-                    chat_id,
-                    video=entry.file_id,
-                    caption=caption,
-                    supports_streaming=True,
-                )
-            )
-        elif entry.send_type == "audio":
-            sent_messages.append(
-                await bot.send_audio(
-                    chat_id,
-                    audio=entry.file_id,
-                    caption=caption,
-                    # An empty title is rejected (AUDIO_TITLE_EMPTY); the
-                    # cached numeric names predate the music-title fix.
-                    title=entry.file_name or f"Audio {index + 1}",
-                )
-            )
-        elif entry.send_type == "video_note":
-            sent_messages.append(
-                await bot.send_video_note(chat_id, video_note=entry.file_id)
-            )
-        else:
-            sent_messages.append(
-                await bot.send_document(
-                    chat_id, document=entry.file_id, caption=caption
-                )
-            )
         for part in overflow:
             sent_messages.append(await bot.send_message(chat_id, part))
     return sent_messages
+
+
+_INLINE_RESULT_CLASSES = {
+    "photo": InlineQueryResultCachedPhoto,
+    "video": InlineQueryResultCachedVideo,
+    "audio": InlineQueryResultCachedAudio,
+    "document": InlineQueryResultCachedDocument,
+}
 
 
 def inline_cached_results(entries: list[CachedMedia]) -> list:
@@ -711,45 +700,16 @@ def inline_cached_results(entries: list[CachedMedia]) -> list:
     chosen-result handler can skip them (they post instantly client-side)."""
     results: list[Any] = []
     for index, entry in enumerate(entries):
-        result_id = f"cached{index}"
-        caption = (entry.caption or "")[: text.CAPTION_LIMIT] or None
-        if entry.send_type == "photo":
-            results.append(
-                InlineQueryResultCachedPhoto(
-                    id=result_id,
-                    photo_file_id=entry.file_id,
-                    caption=caption if index == 0 else None,
-                )
-            )
-        elif entry.send_type == "video":
-            results.append(
-                InlineQueryResultCachedVideo(
-                    id=result_id,
-                    video_file_id=entry.file_id,
-                    title=entry.file_name or f"Video {index + 1}",
-                    caption=caption if index == 0 else None,
-                )
-            )
-        elif entry.send_type == "audio":
-            results.append(
-                InlineQueryResultCachedAudio(
-                    id=result_id,
-                    audio_file_id=entry.file_id,
-                    # The local Bot API server rejects a title-less audio
-                    # result with AUDIO_TITLE_EMPTY.
-                    title=entry.file_name or f"Audio {index + 1}",
-                    caption=caption if index == 0 else None,
-                )
-            )
-        elif entry.send_type == "video_note":
+        spec = _SEND_SPECS[entry.send_type]
+        if spec.inline is None:
             continue  # no cached inline type for video notes
-        else:
-            results.append(
-                InlineQueryResultCachedDocument(
-                    id=result_id,
-                    document_file_id=entry.file_id,
-                    title=entry.file_name or f"File {index + 1}",
-                    caption=caption if index == 0 else None,
-                )
-            )
+        caption = (entry.caption or "")[: text.CAPTION_LIMIT] or None
+        kwargs: dict[str, Any] = {
+            "id": f"cached{index}",
+            f"{spec.inline}_file_id": entry.file_id,
+            "caption": caption if index == 0 else None,
+        }
+        if spec.inline != "photo":
+            kwargs["title"] = entry.file_name or f"{spec.label} {index + 1}"
+        results.append(_INLINE_RESULT_CLASSES[spec.inline](**kwargs))
     return results
