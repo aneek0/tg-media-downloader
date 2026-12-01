@@ -110,6 +110,13 @@ Extra media from an album that did not fit into the Inline Result and was sent
 to the user in direct messages.
 _Avoid_: tail, extra, remainder
 
+**Gallery Pager**:
+The swipeable Inline Result for one post's media: ◀/▶ buttons flip through
+pages in the post's order; a page is a photo, a small video (Telegram Fetch
+URL), or a big video shown as a poster until its proactive download swaps it
+to a Telegram file_id. A video page carries a Download button.
+_Avoid_: carousel, slider, gallery view
+
 ## Gallery
 
 **Work**:

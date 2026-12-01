@@ -52,18 +52,64 @@ class GalleryPayload:
             "file_dicts": self.file_dicts,
         }
 
+
 @dataclass(slots=True)
 class InlineGalleryPayload:
+    """Pages of one inline Gallery Pager. Each entry is a page media
+    descriptor: ``https://…`` (Telegram fetches it itself), ``file_id:…``
+    (an uploaded page reused across edits), ``video:…`` (a video URL the
+    URL-fetcher accepts), or ``poster:…`` (a big video's poster photo until
+    its proactive download swaps the page by file_id). Photos and videos
+    keep the post's order; ``page_media_index`` maps each page to its probe
+    file_dict (same order), so Download knows which media it addresses.
+    """
+
     photos: list[str] = field(default_factory=list)
     caption: str | None = None
     file_dicts: list[dict[str, Any]] = field(default_factory=list)
+    page_media_index: list[int] = field(default_factory=list)
 
     def to_info(self) -> dict[str, Any]:
         return {
             "photos": self.photos,
             "caption": self.caption,
             "file_dicts": self.file_dicts,
+            "page_media_index": self.page_media_index,
         }
+
+    def page_has_download(self, index: int) -> bool:
+        """A video page (small: URL, big: poster until prefetch swaps it)
+        carries the Download button; photo pages need none."""
+        return self.photos[index].startswith(("video:", "poster:"))
+
+    def page_send_type(self, index: int) -> str:
+        return "video" if self.photos[index].startswith("video:") else "photo"
+
+    def page_media(self, index: int) -> str:
+        return self.photos[index].removeprefix("video:").removeprefix("poster:")
+
+    def set_page_file_id(
+        self, index: int, file_id: str, *, as_video: bool | None = None
+    ) -> None:
+        """Swap a page to an uploaded file_id. ``as_video`` decides the new
+        page kind: the prefetch swap turns a poster page into a video page
+        (True); the navigation fallback keeps the page's current kind
+        (None derives it from the prefix)."""
+        is_video = (
+            self.photos[index].startswith(("video:", "poster:"))
+            if as_video is None
+            else as_video
+        )
+        self.photos[index] = ("video:" if is_video else "file_id:") + file_id
+
+    def page_media_dict(self, index: int) -> dict[str, Any] | None:
+        """The probe media the page was built from, when mapped."""
+        if index >= len(self.page_media_index):
+            return None
+        media_index = self.page_media_index[index]
+        if 0 <= media_index < len(self.file_dicts):
+            return self.file_dicts[media_index]
+        return None
 
 
 @dataclass(slots=True)
@@ -218,6 +264,7 @@ def request_payload(request_type: RequestType, info: dict[str, Any]) -> RequestP
             photos=list(info.get("photos") or []),
             caption=info.get("caption"),
             file_dicts=list(info.get("file_dicts") or []),
+            page_media_index=list(info.get("page_media_index") or []),
         )
     if request_type is RequestType.INLINE_MEDIA:
         return InlineMediaPayload(

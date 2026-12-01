@@ -4,6 +4,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from utils.callbacks import (
+    GalleryDownloadCallback,
     GalleryNavCallback,
     PixivNavCallback,
     RequestCallback,
@@ -85,8 +86,12 @@ def format_keyboard(token: str, options: list[DownloadOption]) -> InlineKeyboard
     return builder.as_markup()
 
 
-def gallery_keyboard(token: str, count: int, index: int) -> InlineKeyboardMarkup:
-    """Inline gallery pager «prev./next.». Only built for count >= 2."""
+def gallery_keyboard(
+    token: str, count: int, index: int, *, video_page: bool = False
+) -> InlineKeyboardMarkup:
+    """Inline gallery pager «prev./next.». Only built for count >= 2.
+    A video page also carries the Download button: the pager page shows a
+    preview, the button downloads the post with this video in the message."""
     builder = InlineKeyboardBuilder()
     builder.row(
         InlineKeyboardButton(
@@ -98,6 +103,13 @@ def gallery_keyboard(token: str, count: int, index: int) -> InlineKeyboardMarkup
             callback_data=GalleryNavCallback(token=token, index=(index + 1) % count).pack(),
         ),
     )
+    if video_page:
+        builder.row(
+            InlineKeyboardButton(
+                text="⬇️ Download",
+                callback_data=GalleryDownloadCallback(token=token, index=index).pack(),
+            )
+        )
     return builder.as_markup()
 
 

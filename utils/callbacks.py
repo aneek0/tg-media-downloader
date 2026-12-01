@@ -27,6 +27,18 @@ class GalleryNavCallback(CallbackData, prefix="gnav"):
     index: int
 
 
+class GalleryDownloadCallback(CallbackData, prefix="gdl"):
+    """Start the full inline download for one pager page's video: the page
+    shows a preview, the button downloads the whole post with this media in
+    the message."""
+    token: str
+    index: int
+
+    @classmethod
+    def from_nav(cls, nav: GalleryNavCallback) -> "GalleryDownloadCallback":
+        return cls(token=nav.token, index=nav.index)
+
+
 class CatalogueCallback(CallbackData, prefix="cat"):
     action: str
     token: str

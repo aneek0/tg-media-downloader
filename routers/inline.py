@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import logging
 import shutil
+from datetime import datetime
 from typing import cast
 
 import aiohttp
@@ -18,10 +19,12 @@ from aiogram.types import (
     InlineQuery,
     InlineQueryResultArticle,
     InlineQueryResultCachedPhoto,
+    InlineQueryResultMpeg4Gif,
     InlineQueryResultPhoto,
     InlineQueryResultUnion,
     InlineQueryResultVideo,
     InputMediaPhoto,
+    InputMediaVideo,
     InputRichMessage,
     InputRichMessageContent,
     InputTextMessageContent,
@@ -29,11 +32,12 @@ from aiogram.types import (
 
 from config import Settings
 from services import pixiv, pixiv_flow
-from services.delivery import inline_cached_results, rich_post_html
+from services.delivery import DirectDelivery, inline_cached_results, rich_post_html
 from services.direct_downloads import download_http_file
 from services.gallery import (
     GalleryProbe,
     _gallery_friendly_error,
+    download_gallery_media,
     plain_caption,
     probe_gallery,
     small_thumbnail_url,
@@ -44,14 +48,24 @@ from services.mornye import audio_cache_key
 from services.netguard import areject_private_target
 from services.parsing import first_url_in, is_twitter_status_url, parse_user_input
 from services.session import Session
-from services.sources import VIDEO_EXTENSIONS, SourceKind, classify
+from services.sources import (
+    AUDIO_EXTENSIONS,
+    VIDEO_EXTENSIONS,
+    SourceKind,
+    classify,
+)
 from services.status import StatusSurface
 from services.ytdlp import probe_url
 from utils import text
-from utils.callbacks import GalleryNavCallback, InlineCancelCallback
+from utils.callbacks import (
+    GalleryDownloadCallback,
+    GalleryNavCallback,
+    InlineCancelCallback,
+)
 from utils.keyboards import gallery_keyboard, pixiv_page_keyboard
 from utils.logging_config import safe_url_label
 from utils.models import (
+    DownloadArtifact,
     InlineGalleryPayload,
     InlineMediaPayload,
     ParsedInput,
@@ -64,6 +78,8 @@ router = Router(name="inline")
 logger = logging.getLogger(__name__)
 
 _inline_tasks = InlineTaskRegistry()
+
+
 
 
 
@@ -207,12 +223,13 @@ def _poster_photo_result(
     )
 
 
-async def _content_length(url: str) -> int | None:
+async def _content_length(url: str, proxy: str | None = None) -> int | None:
     """Content-Length of a media URL, or None when unreachable."""
     try:
         async with aiohttp.ClientSession() as session, session.head(
             url,
             allow_redirects=True,
+            proxy=proxy,
             timeout=aiohttp.ClientTimeout(total=5),
         ) as response:
             if response.status != 200:
@@ -246,8 +263,8 @@ async def _inline_video_results(
         url = media.get("_url")
         if not url:
             continue
-        size = await _content_length(url)
-        if size is not None and size <= _INLINE_VIDEO_MAX_BYTES:
+        size = await _content_length(url, session.settings.http_proxy or None)
+        if size is None or size <= _INLINE_VIDEO_MAX_BYTES:
             extension = (media.get("extension") or "mp4").lower()
             mime_type = "video/mp4" if extension != "webm" else "video/webm"
             results.append(
@@ -304,19 +321,38 @@ async def _inline_video_results(
     return results
 
 
-def _gallery_result(
-    token: str, photos: list[str], caption: str | None
-) -> InlineQueryResultPhoto:
-    """Gallery result: first photo + a 'prev/next' keyboard. The keyboard
+def _gallery_result(token: str, pages: list[str], caption: str | None):
+    """Gallery Pager: first page + a 'prev/next' keyboard. The keyboard
     forces Telegram to include inline_message_id, which the navigation
-    callback needs to edit the message media."""
+    callback needs to edit the message media.
+
+    A video first page must ship as an mpeg4-gif result: a photo result
+    built from an mp4 URL renders as a still, and the video only appears
+    after the first ◀/▶ flip (a media edit). mpeg4-gif autoplays."""
+    first = pages[0].removeprefix("video:").removeprefix("poster:")
+    if pages[0].startswith("video:"):
+        return InlineQueryResultMpeg4Gif(
+            id=f"gallery:{token}",
+            mpeg4_url=first,
+            thumbnail_url=small_thumbnail_url(first) or first,
+            caption=caption,
+            reply_markup=gallery_keyboard(
+                token=token, count=len(pages), index=0, video_page=True
+            ),
+        )
     return InlineQueryResultPhoto(
         id=f"gallery:{token}",
-        photo_url=photos[0],
-        thumbnail_url=small_thumbnail_url(photos[0]) or photos[0],
+        photo_url=first,
+        thumbnail_url=small_thumbnail_url(first) or first,
         caption=caption,
-        reply_markup=gallery_keyboard(token=token, count=len(photos), index=0),
+        reply_markup=gallery_keyboard(
+            token=token,
+            count=len(pages),
+            index=0,
+            video_page=pages[0].startswith(("video:", "poster:")),
+        ),
     )
+
 
 
 def _rich_results(
@@ -346,7 +382,11 @@ async def _error_article(message: str) -> InlineQueryResultArticle:
         id="error",
         title="Cannot download",
         description=message[:120],
-        input_message_content=InputTextMessageContent(message_text=message),
+        # Bot parse mode is HTML; error strings carry raw text (PIXIV
+        # "artworks/<id>", gallery-dl messages) that once killed the answer.
+        input_message_content=InputTextMessageContent(
+            message_text=text.esc(message)
+        ),
     )
 
 
@@ -483,30 +523,38 @@ async def _answer_twitter_media(
     photos: list[dict],
 ) -> bool:
     """Twitter status: photos stay instant CDN results (Telegram fetches
-    pbs.twimg.com itself); with >=2 photos the first result is a
-    gallery pager. Videos cannot be CDN results - Telegram's fetcher
-    refuses video.twimg.com - so they become download-on-tap articles."""
+    pbs.twimg.com itself); with >=2 media of any kind the first result is
+    a mixed Gallery Pager (photos and videos in tweet order). Small videos
+    are ``video:`` pages (Telegram's URL fetcher takes video.twimg.com up
+    to ~20 MB), big ones poster pages the proactive download swaps for the
+    real video by file_id."""
     request_store = session.request_store
     full_caption = _probe_caption(
         probe.file_dicts, probe.content, parsed.source_url
     )
-    caption = full_caption[: text.CAPTION_LIMIT]
+    # InlineQueryResult captions follow the bot's HTML parse mode (a raw
+    # "<" in tweet text once killed the whole answerInlineQuery); pager
+    # payloads keep the raw text (nav edits send parse_mode=None).
+    caption = text.esc_caption(full_caption)
+    raw_caption = full_caption[: text.CAPTION_LIMIT]
     body = plain_caption(probe.content) or ""
     results: list = []
+    pages, media_indices = await _pager_pages(probe.file_dicts, parsed, session)
     gallery_photos = [m["_url"] for m in photos if m.get("_url")]
     results.extend(_rich_results(full_caption, gallery_photos))
-    if len(gallery_photos) >= 2:
+    if len(pages) >= 2:
         stored = request_store.open(
             RequestType.INLINE_GALLERY,
             parsed,
             payload=InlineGalleryPayload(
-                photos=gallery_photos,
-                caption=caption,
+                photos=pages,
+                caption=raw_caption,
                 file_dicts=probe.file_dicts,
+                page_media_index=media_indices,
             ),
         )
         token = stored.token
-        results.append(_gallery_result(token, gallery_photos, caption))
+        results.append(_gallery_result(token, pages, caption))
     results.extend(_inline_photo_results(probe.file_dicts, caption))
     results.extend(
         await _inline_video_results(
@@ -526,6 +574,39 @@ async def _answer_twitter_media(
         is_personal=True,
     )
     return True
+
+
+async def _pager_pages(
+    file_dicts: list[dict], parsed: ParsedInput, session: Session
+) -> tuple[list[str], list[int]]:
+    """Pager pages in tweet order (probe order) plus the probe index each
+    page addresses: photos as CDN URLs, small videos as ``video:`` URL
+    pages, big videos as poster pages until the proactive download swaps
+    them. A big video with no poster is dropped from the pager (its
+    individual poster result remains)."""
+    pages: list[str] = []
+    media_indices: list[int] = []
+    for index, media in enumerate(file_dicts):
+        extension = (media.get("extension") or "").lower()
+        url = media.get("_url")
+        if extension in AUDIO_EXTENSIONS or not url:
+            continue
+        if extension in VIDEO_EXTENSIONS:
+            size = await _content_length(url, session.settings.http_proxy or None)
+            # None = the HEAD probe itself failed (blocked/unreachable);
+            # still make it a video page - Telegram Fetch decides at edit
+            # time, and the poster fallback covers a failed edit.
+            if size is None or size <= _INLINE_VIDEO_MAX_BYTES:
+                pages.append(f"video:{url}")
+            else:
+                poster = await _video_poster_url(parsed, session.settings)
+                if not poster:
+                    continue
+                pages.append(f"poster:{poster}")
+        else:
+            pages.append(url)
+        media_indices.append(index)
+    return pages, media_indices
 
 
 async def _answer_gallery_media(
@@ -587,7 +668,10 @@ async def _answer_gallery_media(
     if not preview_urls:
         return False  # videos/attachments only - generic article path
     full_caption = _probe_caption(probe.file_dicts, probe.content, parsed.source_url)
-    caption = full_caption[: text.CAPTION_LIMIT]
+    # Result captions follow the bot's HTML parse mode; the pager payload
+    # keeps the raw text (nav edits send parse_mode=None).
+    caption = text.esc_caption(full_caption)
+    raw_caption = full_caption[: text.CAPTION_LIMIT]
     results: list = []
     results.extend(_rich_results(full_caption, preview_urls))
     if len(preview_urls) >= 2:
@@ -597,7 +681,9 @@ async def _answer_gallery_media(
             RequestType.INLINE_GALLERY,
             parsed,
             payload=InlineGalleryPayload(
-                photos=preview_urls, caption=caption, file_dicts=probe.file_dicts
+                photos=preview_urls,
+                caption=raw_caption,
+                file_dicts=probe.file_dicts,
             ),
         )
         token = stored.token
@@ -828,6 +914,18 @@ async def inline_chosen_handler(
     token = chosen.result_id
     inline_message_id = chosen.inline_message_id
     if not inline_message_id or _result_needs_no_download(token):
+        if token.startswith("gallery:"):
+            # aiogram binds a bot to every dispatched update. The prefetch
+            # downloads big videos and delivers them to the user's DM while
+            # the chosen-result update returns immediately.
+            asyncio.create_task(
+                _prefetch_pager_videos(
+                    session,
+                    cast(Bot, chosen.bot),
+                    token.removeprefix("gallery:"),
+                    chosen.from_user.id,
+                )
+            )
         return
 
     # aiogram binds a bot to every dispatched update.
@@ -886,6 +984,155 @@ async def inline_cancel_callback(
     await query.answer()
 
 
+@router.callback_query(GalleryDownloadCallback.filter())
+async def gallery_download_callback(
+    query: CallbackQuery,
+    callback_data: GalleryDownloadCallback,
+    session: Session,
+) -> None:
+    """Download button on a video pager page: the full inline download with
+    that page's media as the tapped item; the rest goes to Overflow DM."""
+    if not query.inline_message_id:
+        await query.answer("This gallery is expired. Send the link again.")
+        return
+    try:
+        pager = session.request_store.load(callback_data.token)
+    except ValueError:
+        pager = None  # forged callback data
+    if pager is None or not isinstance(pager.payload, InlineGalleryPayload):
+        await query.answer("This gallery is expired. Send the link again.")
+        return
+    media = pager.payload.page_media_dict(callback_data.index)
+    preferred_name = None
+    if media:
+        extension = (media.get("extension") or "").lower()
+        tweet_id = media.get("tweet_id")
+        num = media.get("num")
+        if tweet_id and num and extension:
+            preferred_name = f"{tweet_id}_{num}.{extension}"
+    stored = session.request_store.open(
+        RequestType.INLINE_MEDIA,
+        pager.parsed_input,
+        payload=InlineMediaPayload(
+            plan="gallery",
+            preferred_name=preferred_name,
+            file_dicts=pager.payload.file_dicts,
+        ),
+    )
+    task = asyncio.create_task(
+        run_inline_download(
+            session,
+            bot=cast(Bot, query.bot),
+            user_id=query.from_user.id,
+            inline_message_id=query.inline_message_id,
+            stored=stored,
+            caption_status=True,
+        )
+    )
+    _inline_tasks.start(stored.token, task)
+    await query.answer()
+
+
+
+async def _prefetch_pager_videos(
+    session: Session, bot: Bot, token: str, user_id: int
+) -> None:
+    """Chosen Gallery Pager: download the tweet's big videos proactively.
+
+    A big video's pager page is only a ``poster:`` page; the bot downloads
+    the video, delivers it to the user's DM (the copy stays — it is real
+    delivery), and swaps the page to the returned file_id so navigation
+    shows the video instantly. Small videos are ``video:`` URL pages and
+    photos Telegram fetches itself; both are skipped.
+    """
+    stored = session.request_store.load(token)
+    if stored is None or not isinstance(stored.payload, InlineGalleryPayload):
+        return
+    payload = stored.payload
+    big = [
+        index
+        for index, page in enumerate(payload.photos)
+        if page.startswith("poster:")
+    ]
+    for index in big:
+        file_id = await _pager_video_file_id(session, bot, user_id, stored, index)
+        if file_id is None:
+            return  # DM refused (user never started the bot): nothing to swap
+        payload.set_page_file_id(index, file_id, as_video=True)
+        session.request_store.update_payload(stored, payload)
+
+
+def _artifact_for_page(
+    artifacts: list[DownloadArtifact],
+    payload: InlineGalleryPayload,
+    index: int,
+) -> DownloadArtifact | None:
+    """The downloaded artifact a pager page addresses: by the twitter
+    download name gallery-dl will produce (probe order != artifact order in
+    mixed albums), falling back to the probe-order position."""
+    media = payload.page_media_dict(index)
+    if media:
+        extension = (media.get("extension") or "").lower()
+        tweet_id = media.get("tweet_id")
+        num = media.get("num")
+        if tweet_id and num and extension:
+            expected = f"{tweet_id}_{num}.{extension}"
+            for artifact in artifacts:
+                if artifact.file_name == expected:
+                    return artifact
+    media_index = (
+        payload.page_media_index[index]
+        if index < len(payload.page_media_index)
+        else 0
+    )
+    return artifacts[media_index] if media_index < len(artifacts) else None
+
+
+async def _pager_video_file_id(
+    session: Session,
+    bot: Bot,
+    user_id: int,
+    stored: StoredRequest,
+    index: int,
+) -> str | None:
+    """Download one pager video and deliver it to the user's DM, keeping the
+    copy; returns its file_id, or None when delivery is impossible."""
+    payload = stored.payload
+    if not isinstance(payload, InlineGalleryPayload):
+        return None
+    work_dir = session.request_store.work_directory(stored.token)
+    status = StatusSurface(lambda message: _async_none(), name="")
+    try:
+        artifacts = await download_gallery_media(
+            parsed_input=stored.parsed_input,
+            settings=session.settings,
+            work_dir=work_dir,
+            status=status,
+            download_limiter=session.gallery_download_limiter,
+            file_dicts=payload.file_dicts,
+        )
+        artifact = _artifact_for_page(artifacts, payload, index)
+        if artifact is None:
+            return None
+        sent = await DirectDelivery(bot, user_id).deliver(
+            [artifact], started_at=datetime.now()
+        )
+        if not sent:
+            return None
+    except (TelegramAPIError, RuntimeError, OSError) as exc:
+        logger.warning(
+            "Pager video prefetch failed | user=%s token=%s page=%s error=%s",
+            user_id,
+            stored.token,
+            index,
+            exc,
+        )
+        return None
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+    return sent[0].file_id
+
+
 async def _upload_gallery_page(
     session: Session,
     bot: Bot,
@@ -905,7 +1152,7 @@ async def _upload_gallery_page(
         return None
     if index >= len(payload.photos):
         return None
-    url = payload.photos[index]
+    url = payload.page_media(index)
     if url.startswith("file_id:"):
         return url.removeprefix("file_id:")
     if not url.startswith("http"):
@@ -924,14 +1171,14 @@ async def _upload_gallery_page(
                 work_dir=work_dir,
                 file_name=f"page-{index}",
                 file_ext=None,
-                send_type="photo",
+                send_type=payload.page_send_type(index),
                 status=status,
                 settings=settings,
             )
-        sent = await bot.send_photo(
-            chat_id=user_id,
-            photo=FSInputFile(path),
-        )
+        if payload.page_send_type(index) == "video":
+            sent = await bot.send_video(chat_id=user_id, video=FSInputFile(path))
+        else:
+            sent = await bot.send_photo(chat_id=user_id, photo=FSInputFile(path))
     except (TelegramAPIError, aiohttp.ClientError, OSError, RuntimeError) as exc:
         logger.warning(
             "Gallery page upload failed | user=%s token=%s error=%s",
@@ -942,12 +1189,18 @@ async def _upload_gallery_page(
         return None
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
-    file_id = sent.photo[-1].file_id if sent.photo else None
+    file_id = (
+        sent.video.file_id
+        if payload.page_send_type(index) == "video" and sent.video
+        else (sent.photo[-1].file_id if sent.photo else None)
+    )
     if not file_id:
         return None
     with contextlib.suppress(TelegramAPIError):
         await bot.delete_message(chat_id=user_id, message_id=sent.message_id)
-    payload.photos[index] = f"file_id:{file_id}"
+    payload.set_page_file_id(
+        index, file_id, as_video=payload.page_send_type(index) == "video"
+    )
     session.request_store.update_payload(stored, payload)
     return file_id
 
@@ -967,38 +1220,37 @@ async def gallery_nav_callback(
         stored = request_store.load(callback_data.token)
     except ValueError:
         stored = None  # forged callback data
-    payload = stored.payload if stored else None
-    if not isinstance(payload, InlineGalleryPayload):
-        photos: list[str] = []
-    else:
-        photos = payload.photos
-    if stored is None or not query.inline_message_id or not photos:
+    payload = (
+        stored.payload
+        if stored is not None
+        and isinstance(stored.payload, InlineGalleryPayload)
+        else None
+    )
+    if stored is None or payload is None or not query.inline_message_id:
         await query.answer("This gallery is expired. Send the link again.")
         return
+    photos = payload.photos
     index = callback_data.index % len(photos)
     # aiogram binds a bot to every dispatched update.
     bot = cast(Bot, query.bot)
-    media = photos[index]
+    caption = payload.caption
     try:
         await bot.edit_message_media(
             inline_message_id=query.inline_message_id,
-            media=InputMediaPhoto(
-                media=media,
-                caption=(
-                    payload.caption
-                    if isinstance(payload, InlineGalleryPayload)
-                    else None
-                ),
-                parse_mode=None,
-            ),
+            media=_page_input_media(payload, index, caption),
             reply_markup=gallery_keyboard(
-                token=callback_data.token, count=len(photos), index=index
+                token=callback_data.token,
+                count=len(photos),
+                index=index,
+                video_page=payload.page_has_download(index),
             ),
         )
+        await query.answer()
+        return
     except TelegramAPIError as exc:
         # The URL edit needs the Bot API server itself to download the CDN
         # file; a local Bot API server behind a restricted network cannot.
-        # Fallback: the bot downloads the photo itself (its proxy works),
+        # Fallback: the bot downloads the page itself (its proxy works),
         # uploads it, and every later page edit reuses the Telegram file_id.
         logger.warning(
             "Gallery page URL edit failed | user=%s token=%s error=%s",
@@ -1006,26 +1258,38 @@ async def gallery_nav_callback(
             callback_data.token,
             exc,
         )
-        file_id = await _upload_gallery_page(
-            session, bot, query.from_user.id, stored, index
+    file_id = await _upload_gallery_page(
+        session, bot, query.from_user.id, stored, index
+    )
+    if file_id is None:
+        await query.answer("Failed to update the gallery.")
+        return
+    with contextlib.suppress(TelegramAPIError):
+        await bot.edit_message_media(
+            inline_message_id=query.inline_message_id,
+            media=_page_input_media(payload, index, caption, media=file_id),
+            reply_markup=gallery_keyboard(
+                token=callback_data.token,
+                count=len(photos),
+                index=index,
+                video_page=payload.page_has_download(index),
+            ),
         )
-        if file_id is None:
-            await query.answer("Failed to update the gallery.")
-            return
-        with contextlib.suppress(TelegramAPIError):
-            await bot.edit_message_media(
-                inline_message_id=query.inline_message_id,
-                media=InputMediaPhoto(
-                    media=file_id,
-                    caption=(
-                        payload.caption
-                        if isinstance(payload, InlineGalleryPayload)
-                        else None
-                    ),
-                    parse_mode=None,
-                ),
-                reply_markup=gallery_keyboard(
-                    token=callback_data.token, count=len(photos), index=index
-                ),
-            )
     await query.answer()
+
+
+def _page_input_media(
+    payload: InlineGalleryPayload,
+    index: int,
+    caption: str | None,
+    *,
+    media: str | None = None,
+) -> InputMediaPhoto | InputMediaVideo:
+    """The edit_message_media entry for one pager page: photo or video.
+    ``media`` overrides the payload URL (an uploaded file_id fallback)."""
+    url = media if media is not None else payload.page_media(index)
+    if payload.page_send_type(index) == "video":
+        return InputMediaVideo(
+            media=url, caption=caption, parse_mode=None, supports_streaming=True
+        )
+    return InputMediaPhoto(media=url, caption=caption, parse_mode=None)

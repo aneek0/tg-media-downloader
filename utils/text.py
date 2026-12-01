@@ -104,6 +104,12 @@ def esc(value: str) -> str:
     return html.escape(value, quote=False)
 
 
+def esc_caption(value: str) -> str:
+    """Cut to the 1024-character caption limit (Telegram measures the
+    parsed text), then HTML-escape for the bot's HTML parse mode."""
+    return esc(value[:CAPTION_LIMIT])
+
+
 CAPTION_LIMIT = 1024
 TEXT_LIMIT = 4096
 

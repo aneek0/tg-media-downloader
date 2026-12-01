@@ -403,7 +403,13 @@ async def _download_single(  # noqa: PLR0913
     settings: Settings,
     started: float,
 ) -> tuple[Path, str]:
-    async with session.get(url, proxy=proxy, headers=headers) as response:
+    # sock_read turns a stalled connection into ServerTimeoutError instead
+    # of hanging until process_max_timeout; the total cap stays the outer
+    # deadline. Same guard the parallel path already has.
+    timeout = aiohttp.ClientTimeout(
+        total=settings.process_max_timeout, sock_read=_SEGMENT_STALL_SECONDS
+    )
+    async with session.get(url, proxy=proxy, headers=headers, timeout=timeout) as response:
         response.raise_for_status()
         total = int(response.headers.get("Content-Length", "0") or "0")
         if total > settings.max_upload_bytes:
