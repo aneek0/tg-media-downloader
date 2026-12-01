@@ -230,9 +230,9 @@ class DirectPayload:
 
     @property
     def ext(self) -> str | None:
-        ext = self.info.get("ext")
-        return str(ext).lower() if ext else None
-
+        # yt-dlp "unknown_video" is a fallback marker, not a real extension.
+        ext = str(self.info.get("ext") or "").lower()
+        return ext if ext and not ext.startswith("unknown") else None
     def to_info(self) -> dict[str, Any]:
         return self.info
 

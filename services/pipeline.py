@@ -96,6 +96,13 @@ async def _probe_ytdlp(
             exc,
         )
         return None
+def _is_direct_file(info: dict | None) -> bool:
+    """yt-dlp tags bare HTTP files (apks, zips...) direct=True. They have no
+    real title/id, so yt-dlp names them from signed-URL garbage; the direct
+    downloader names them from the URL instead."""
+    return bool(info and info.get("direct"))
+
+
 
 
 async def prepare_request(session: Session, parsed: ParsedInput) -> PreparedRequest:
@@ -138,9 +145,16 @@ async def prepare_request(session: Session, parsed: ParsedInput) -> PreparedRequ
             options=GALLERY_OPTIONS,
         )
         return PreparedRequest(stored, source, gallery)
-
     if settings.auto_best_quality:
         info = await _probe_ytdlp(parsed, settings)
+        if _is_direct_file(info):
+            stored = store.open(
+                RequestType.DIRECT_DOWNLOAD,
+                parsed,
+                payload=DirectPayload(info=info or {}),
+                options=build_direct_options(source, info=info),
+            )
+            return PreparedRequest(stored, source, gallery)
         if info:
             stored = store.open(
                 RequestType.YTDLP_AUTO,
@@ -167,6 +181,15 @@ async def prepare_request(session: Session, parsed: ParsedInput) -> PreparedRequ
         return PreparedRequest(stored, source, gallery)
 
     info = await _probe_ytdlp(parsed, settings)
+
+    if _is_direct_file(info):
+        stored = store.open(
+            RequestType.DIRECT_DOWNLOAD,
+            parsed,
+            payload=DirectPayload(info=info or {}),
+            options=build_direct_options(source, info=info),
+        )
+        return PreparedRequest(stored, source, gallery)
     if info:
         options = build_ytdlp_options(info)
         if options:
@@ -279,7 +302,7 @@ async def _download_from_probe(
     settings = session.settings
     work_dir = session.request_store.work_directory(stored.token)
     info = await _probe_ytdlp(stored.parsed_input, settings)
-    if info is not None:
+    if info is not None and not info.get("direct"):
         return Downloaded(
             [
                 await download_best_quality(

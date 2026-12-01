@@ -97,10 +97,12 @@ def classify(parsed_input: ParsedInput) -> SourceUrl:
 
 
 def _effective_extension(source: SourceUrl, info: dict | None) -> str | None:
-    if info and info.get("ext"):
-        return str(info["ext"]).lower()
+    ext = str(info.get("ext") or "").lower() if info else ""
+    # yt-dlp marks unrecognized bare files "unknown_video"; the URL or content
+    # type knows better.
+    if ext and not ext.startswith("unknown"):
+        return ext
     return source.extension
-
 
 def build_direct_options(
     source: SourceUrl, info: dict | None = None

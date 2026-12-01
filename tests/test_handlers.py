@@ -246,6 +246,50 @@ async def test_intake_auto_best_falls_back_to_direct_download(monkeypatch, tmp_p
     upload_mock.assert_awaited_once()
 
 
+
+@pytest.mark.asyncio
+async def test_intake_direct_file_probe_routes_to_direct_downloader(monkeypatch, tmp_path):
+    """yt-dlp direct=True bare files (GitHub release apks) must not go through
+    yt-dlp download: it names them from signed-URL garbage, not the filename."""
+    settings = make_settings(tmp_path)
+    settings.auto_best_quality = True
+    settings.ensure_directories()
+    store = RequestStore(settings.requests_dir, settings.work_dir)
+
+    message = make_message()
+    message.text = "https://github.com/2dust/v2rayNG/releases/download/2.3.15/v2rayNG_2.3.15-fdroid_universal.apk"
+    message.bot = SimpleNamespace()
+    status_message = SimpleNamespace(edit_text=AsyncMock())
+    message.reply.return_value = status_message
+
+    monkeypatch.setattr(
+        "services.pipeline.probe_gallery",
+        AsyncMock(return_value=GalleryProbe([], None, None)),
+    )
+    monkeypatch.setattr(
+        "services.pipeline.probe_url",
+        AsyncMock(return_value={"direct": True, "ext": "unknown_video"}),
+    )
+    artifact = SimpleNamespace(
+        path=tmp_path / "f.apk", file_name="f.apk", send_type="document", caption="c"
+    )
+    direct_mock = AsyncMock(return_value=artifact)
+    best_mock = AsyncMock(return_value=artifact)
+    monkeypatch.setattr("services.pipeline.download_direct_file", direct_mock)
+    monkeypatch.setattr("services.pipeline.download_best_quality", best_mock)
+    monkeypatch.setattr(
+        "services.executor.ChatDelivery.deliver",
+        AsyncMock(return_value=[]),
+    )
+
+    await intake_message(
+        message, make_session(settings, store, make_media_cache(tmp_path))
+    )
+
+    direct_mock.assert_awaited_once()
+    assert direct_mock.await_args.kwargs["option"].file_ext == "apk"
+    best_mock.assert_not_awaited()
+
 def test_auto_video_sort_exact_string():
     assert _auto_video_sort(1080) == "res:1080,ext:mp4:m4a"
     assert _auto_video_sort(480) == "res:480,ext:mp4:m4a"
