@@ -52,7 +52,15 @@ def _friendly_error(error_text: str) -> str:
     return re.sub(re.escape(marker), replacement, error_text, flags=re.IGNORECASE)
 
 def _command_base(parsed_input: ParsedInput, settings: Settings) -> list[str]:
-    command = ["yt-dlp", "--no-warnings"]
+    command = [
+        "yt-dlp",
+        "--no-warnings",
+        # GitHub release pages mirror filenames into the page title, dragging
+        # the whole signed-URL query along; 200 keeps the [id]/.ext suffix
+        # under NAME_MAX 255 on Linux.
+        "--trim-filenames",
+        "200",
+    ]
     if settings.http_proxy:
         command.extend(["--proxy", settings.http_proxy])
     cookies_file = _prepare_cookies_file(settings)
