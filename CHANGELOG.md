@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [3.6.0] - 2026-12-03
+
 ### Changed
 - The Gallery Pager machinery (page building from the probe, navigation
   media, the file_id upload fallback, proactive big-video prefetch) moved
@@ -57,6 +59,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   seconds, then serves the same file (measured on prod: 9 failures in 7 days,
   every immediate retry succeeded). yt-dlp invocations now retry transient
   CDN rejections once after 3 s instead of failing the Request.
+
+- Bare HTTP files behind yt-dlp's generic extractor (GitHub release assets) were
+  saved under a garbage filename built from the page title and the signed-URL
+  query. Probes marked `direct` now go to `download_direct_file`, which names
+  the file from the URL, and the URL's real extension (e.g. `.apk`) is kept
+  instead of yt-dlp's `unknown_video` fallback.
 
 ## [3.5.2] - 2026-11-14
 
