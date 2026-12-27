@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [3.6.2] - 2026-12-27
+
+### Fixed
+- Kept release CI independent of the optional locally installed Mornye utilities extension.
+
 ## [3.6.1] - 2026-12-27
 
 ### Changed
