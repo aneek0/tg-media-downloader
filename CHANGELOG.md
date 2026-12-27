@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [3.6.1] - 2026-12-27
+
+### Changed
+- Updated Mornye to 2.4.1 from the upstream repository and adapted the SoundCloud provider override to its current API.
+
 ## [3.6.0] - 2026-12-03
 
 ### Changed

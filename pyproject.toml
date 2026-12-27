@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "all-url-uploader"
-version = "3.6.0"
+version = "3.6.1"
 description = "Telegram bot that uploads direct links and yt-dlp supported media with aiogram."
 readme = "README.md"
 requires-python = ">=3.11,<3.12"
@@ -16,7 +16,7 @@ dependencies = [
     "hachoir>=3.3.0,<4",
     "mutagen>=1.47,<2",
     "python-dotenv>=1.0.1,<2",
-    "mornye @ git+https://github.com/aneek0/Mornye-Python.git@fix/qobuz-url-id-lengths",
+    "mornye @ git+https://github.com/mornyeapp/Mornye-Python.git@main",
     "pydoll-python==2.27.0",
     "yt-dlp>=2026.7.4",
 ]

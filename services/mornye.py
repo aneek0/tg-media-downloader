@@ -232,7 +232,8 @@ def _soundcloud_provider(raw_track: dict):
     from mornye.extensions.provider import JSExtensionProvider
 
     class DirectSoundCloudProvider(JSExtensionProvider):
-        async def _provider_match_options(self, metadata):
+        async def _provider_match_options(self, metadata, *, resolve_links: bool = True):
+            del resolve_links
             return {
                 "spotify_id": str(raw_track.get("id") or "").rsplit(":", maxsplit=1)[-1],
                 "duration_ms": metadata.duration_ms,
